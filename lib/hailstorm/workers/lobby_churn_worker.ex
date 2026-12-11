@@ -28,7 +28,7 @@ defmodule Hailstorm.Workers.LobbyChurnWorker do
       %{"commandId" => "lobby/create", "type" => "response", "status" => "success"} ->
         lobby_id = parsed["data"]["id"]
         cast_scenario(state, %{event: :lobby_created, lobby_id: lobby_id})
-        initial_delay = :rand.uniform(max(state.churn_interval_ms, 1))
+        initial_delay = state.churn_interval_ms |> max(1) |> :rand.uniform()
         Process.send_after(self(), :churn, initial_delay)
         {:ok, %{state | lobby_id: lobby_id, status_label: "Churning (#{lobby_id})"}}
 

@@ -43,10 +43,20 @@ defmodule Hailstorm.Scenarios.LobbyBrowserScaleScenario do
 
   @impl GenServer
   def handle_info(:provision_and_start, state) do
+    scenario_pid = self()
     total_users = state.lobbies_target + state.browsers_target
-    users = Tachyon.create_users(total_users, max_concurrency: 16)
-    {lobby_users, browser_users} = Enum.split(users, state.lobbies_target)
 
+    {:ok, _pid} =
+      Task.Supervisor.start_child(Hailstorm.TaskSupervisor, fn ->
+        users = Tachyon.create_users(total_users, max_concurrency: 16, timeout: 120_000)
+        send(scenario_pid, {:users_provisioned, users})
+      end)
+
+    {:noreply, state}
+  end
+
+  def handle_info({:users_provisioned, users}, state) do
+    {lobby_users, browser_users} = Enum.split(users, state.lobbies_target)
     lobby_tuple = List.to_tuple(lobby_users)
 
     {:ok, _pid} =

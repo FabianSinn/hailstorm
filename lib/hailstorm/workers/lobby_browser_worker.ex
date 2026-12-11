@@ -64,7 +64,7 @@ defmodule Hailstorm.Workers.LobbyBrowserWorker do
   end
 
   defp schedule_resubscribe(interval_ms) when interval_ms > 0 do
-    jitter = :rand.uniform(max(div(interval_ms, 2), 1))
+    jitter = interval_ms |> div(2) |> max(1) |> :rand.uniform()
     Process.send_after(self(), :resubscribe, interval_ms + jitter)
   end
 
