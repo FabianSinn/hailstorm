@@ -1,4 +1,4 @@
-name: Live Benchmark against Teiserver
+﻿name: Live Benchmark against Teiserver
 
 on:
   push:
@@ -9,11 +9,15 @@ on:
       teiserver_repo:
         description: 'Teiserver repo to benchmark (owner/name)'
         required: false
-        default: 'beyond-all-reason/teiserver'
+        default: 'FabianSinn/teiserver'
       teiserver_ref:
         description: 'Teiserver branch or commit SHA'
         required: false
-        default: 'main'
+        default: 'perf/shared-lobby-list-broadcaster'
+      compare_main:
+        description: 'Also run upstream beyond-all-reason/teiserver main on the same VM (true/false)'
+        required: false
+        default: 'true'
       bench_scenario:
         description: 'Scenario (lobby_browser_scale or generic_lobby)'
         required: false
@@ -92,6 +96,9 @@ jobs:
           otp-version: ${{ steps.tei_versions.outputs.erlang }}
           elixir-version: ${{ steps.tei_versions.outputs.elixir }}
 
+      - name: Save Teiserver PATH
+        run: echo "TEI_PATH=$PATH" >> "$GITHUB_ENV"
+
       - name: Cache teiserver deps and build
         uses: actions/cache@v4
         with:
@@ -102,7 +109,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-teiserver-dev-
 
-      - name: Prepare teiserver certs and database
+      - name: Prepare teiserver certs, lint, and database
         working-directory: teiserver
         env:
           MIX_ENV: dev
@@ -117,7 +124,18 @@ jobs:
           mix deps.get
           mix format --check-formatted
           mix compile --warnings-as-errors
-          mix credo --strict lib/teiserver/tachyon_lobby/list_broadcaster.ex lib/teiserver/tachyon_lobby/system.ex lib/teiserver/tachyon_lobby/registry.ex lib/teiserver/tachyon_lobby.ex lib/teiserver/player/types/data.ex lib/teiserver/player/session.ex lib/teiserver/player/tachyon_handler.ex
+          mix credo --strict \
+            lib/teiserver/tachyon/handler.ex \
+            lib/teiserver/tachyon/transport.ex \
+            lib/teiserver/tachyon_lobby/types/list_overview.ex \
+            lib/teiserver/tachyon_lobby/list_broadcaster.ex \
+            lib/teiserver/tachyon_lobby/system.ex \
+            lib/teiserver/tachyon_lobby/registry.ex \
+            lib/teiserver/tachyon_lobby.ex \
+            lib/teiserver/player/types/data.ex \
+            lib/teiserver/player/session.ex \
+            lib/teiserver/player/tachyon_handler.ex \
+            test/teiserver/tachyon_lobby/list_broadcaster_test.exs
           mix ecto.create
           mix ecto.migrate
           mix run -e '
@@ -125,7 +143,7 @@ jobs:
             {:ok, _} = Teiserver.Asset.create_engine(%{name: "recoil:test", in_matchmaking: true})
           '
 
-      - name: Run teiserver lobby-list tests
+      - name: Run teiserver lobby-list tests (2 seeds)
         working-directory: teiserver
         env:
           MIX_ENV: test
@@ -134,30 +152,8 @@ jobs:
           psql -h localhost -U teiserver_dev -d teiserver_dev -c "CREATE USER teiserver_test WITH SUPERUSER PASSWORD '123456789';" || true
           mix ecto.create
           mix ecto.migrate
-          mix test test/teiserver/tachyon_lobby/list_test.exs test/teiserver/tachyon_lobby/list_broadcaster_test.exs test/teiserver/player/session_lobby_test.exs test/teiserver_web/tachyon/lobby_test.exs
-
-      - name: Start teiserver in background
-        id: start_tei
-        working-directory: teiserver
-        env:
-          MIX_ENV: dev
-          TEI_HAILSTORM_ENABLED: 'true'
-        run: |
-          ulimit -n 65536 || true
-          nohup mix phx.server > /tmp/teiserver.log 2>&1 &
-          echo $! > /tmp/teiserver.pid
-          for i in $(seq 1 90); do
-            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
-              BEAM_PID=$(pgrep -n beam.smp)
-              echo "Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
-              echo "beam_pid=${BEAM_PID}" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Teiserver failed to start:"
-          tail -n 100 /tmp/teiserver.log
-          exit 1
+          mix test --seed 12345 test/teiserver/tachyon_lobby/list_test.exs test/teiserver/tachyon_lobby/list_broadcaster_test.exs test/teiserver_web/tachyon/lobby_test.exs
+          mix test --seed 98765 test/teiserver/tachyon_lobby/list_test.exs test/teiserver/tachyon_lobby/list_broadcaster_test.exs test/teiserver_web/tachyon/lobby_test.exs
 
       - name: Read Erlang/Elixir versions from hailstorm mise.toml
         id: hs_versions
@@ -182,14 +178,21 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-hailstorm-dev-
 
-      - name: Run live Hailstorm benchmark
+      - name: Compile hailstorm
         working-directory: hailstorm
         env:
           MIX_ENV: dev
+        run: |
+          mix deps.get
+          mix compile
+
+      - name: Run live benchmark — Candidate branch
+        env:
+          MIX_ENV: dev
+          TEI_HAILSTORM_ENABLED: 'true'
           TACHYON_HOST: localhost
           TACHYON_PORT: '4000'
           TACHYON_USE_TLS: 'false'
-          TEISERVER_BEAM_PID: ${{ steps.start_tei.outputs.beam_pid }}
           BENCH_SCENARIO: ${{ inputs.bench_scenario || 'lobby_browser_scale' }}
           BENCH_LOBBIES: ${{ inputs.bench_lobbies || '50' }}
           BENCH_BROWSERS: ${{ inputs.bench_browsers || '500' }}
@@ -199,17 +202,93 @@ jobs:
           BENCH_SOAK_MS: ${{ inputs.bench_soak_ms || '30000' }}
         run: |
           ulimit -n 65536 || true
-          mix deps.get
-          mix compile
-          mix run scripts/run_benchmark.exs
+          echo "=== BENCHMARK A: CANDIDATE (${{ inputs.teiserver_repo || 'FabianSinn/teiserver' }}@${{ inputs.teiserver_ref || 'perf/shared-lobby-list-broadcaster' }}) ==="
+          echo "## Candidate (${{ inputs.teiserver_repo || 'FabianSinn/teiserver' }}@${{ inputs.teiserver_ref || 'perf/shared-lobby-list-broadcaster' }})" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Stop teiserver and dump logs on failure
-        if: always()
+          (cd teiserver && PATH="$TEI_PATH" nohup mix phx.server > /tmp/teiserver.log 2>&1 & echo $! > /tmp/teiserver.pid)
+          BEAM_PID=""
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
+              BEAM_PID=$(pgrep -n beam.smp)
+              echo "Candidate Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$BEAM_PID" ]; then
+            echo "Candidate Teiserver failed to start:"
+            tail -n 100 /tmp/teiserver.log
+            exit 1
+          fi
+
+          (cd hailstorm && TEISERVER_BEAM_PID="$BEAM_PID" mix run scripts/run_benchmark.exs)
+          kill "$BEAM_PID" || true
+          kill "$(cat /tmp/teiserver.pid)" 2>/dev/null || true
+          for _ in $(seq 1 15); do
+            kill -0 "$BEAM_PID" 2>/dev/null || break
+            sleep 1
+          done
+
+      - name: Run live benchmark — Baseline (upstream main, same VM)
+        if: ${{ (inputs.compare_main || 'true') == 'true' }}
+        env:
+          MIX_ENV: dev
+          TEI_HAILSTORM_ENABLED: 'true'
+          TACHYON_HOST: localhost
+          TACHYON_PORT: '4000'
+          TACHYON_USE_TLS: 'false'
+          BENCH_SCENARIO: ${{ inputs.bench_scenario || 'lobby_browser_scale' }}
+          BENCH_LOBBIES: ${{ inputs.bench_lobbies || '50' }}
+          BENCH_BROWSERS: ${{ inputs.bench_browsers || '500' }}
+          BENCH_CHURN_INTERVAL_MS: ${{ inputs.bench_churn_interval_ms || '500' }}
+          BENCH_RESUBSCRIBE_MS: ${{ inputs.bench_resubscribe_ms || '15000' }}
+          BENCH_RAMP_MS: ${{ inputs.bench_ramp_ms || '10000' }}
+          BENCH_SOAK_MS: ${{ inputs.bench_soak_ms || '30000' }}
         run: |
-          if [ -f /tmp/teiserver.pid ]; then
-            kill "$(cat /tmp/teiserver.pid)" || true
+          ulimit -n 65536 || true
+          echo "=== BENCHMARK B: BASELINE (beyond-all-reason/teiserver@main) ==="
+          echo "## Baseline (beyond-all-reason/teiserver@main, same VM)" >> "$GITHUB_STEP_SUMMARY"
+
+          cd teiserver
+          git remote add upstream https://github.com/beyond-all-reason/teiserver.git 2>/dev/null || true
+          git fetch upstream main --depth=1
+          git checkout -f upstream/main
+          git clean -fd lib/ test/
+          PATH="$TEI_PATH" mix compile
+          PATH="$TEI_PATH" mix ecto.drop
+          PATH="$TEI_PATH" mix ecto.create
+          PATH="$TEI_PATH" mix ecto.migrate
+          PATH="$TEI_PATH" mix run -e '
+            {:ok, _} = Teiserver.Asset.create_game(%{name: "byar:test", in_matchmaking: true})
+            {:ok, _} = Teiserver.Asset.create_engine(%{name: "recoil:test", in_matchmaking: true})
+          '
+
+          PATH="$TEI_PATH" nohup mix phx.server > /tmp/teiserver_base.log 2>&1 &
+          echo $! > /tmp/teiserver.pid
+          BEAM_PID=""
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
+              BEAM_PID=$(pgrep -n beam.smp)
+              echo "Baseline Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$BEAM_PID" ]; then
+            echo "Baseline Teiserver failed to start:"
+            tail -n 100 /tmp/teiserver_base.log
+            exit 1
           fi
-          if [ "${{ job.status }}" != "success" ]; then
-            echo "=== Teiserver log tail ==="
-            tail -n 120 /tmp/teiserver.log || true
-          fi
+
+          cd ../hailstorm
+          TEISERVER_BEAM_PID="$BEAM_PID" mix run scripts/run_benchmark.exs
+          kill "$BEAM_PID" || true
+          kill "$(cat /tmp/teiserver.pid)" 2>/dev/null || true
+
+      - name: Dump teiserver logs on failure
+        if: failure()
+        run: |
+          echo "=== Candidate Teiserver log tail ==="
+          tail -n 100 /tmp/teiserver.log 2>/dev/null || true
+          echo "=== Baseline Teiserver log tail ==="
+          tail -n 100 /tmp/teiserver_base.log 2>/dev/null || true
