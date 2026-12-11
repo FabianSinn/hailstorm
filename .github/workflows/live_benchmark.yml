@@ -1,0 +1,161 @@
+name: Live Benchmark against Teiserver
+
+on:
+  push:
+    branches:
+      - feat/phase1-telemetry-and-ramp
+  workflow_dispatch:
+    inputs:
+      teiserver_repo:
+        description: 'Teiserver repo to benchmark (owner/name)'
+        required: false
+        default: 'beyond-all-reason/teiserver'
+      teiserver_ref:
+        description: 'Teiserver branch or commit SHA'
+        required: false
+        default: 'main'
+      bench_soak_ms:
+        description: 'Benchmark soak duration in milliseconds'
+        required: false
+        default: '20000'
+
+permissions:
+  contents: read
+
+jobs:
+  live-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      db:
+        image: postgres:15
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: teiserver_dev
+          POSTGRES_USER: teiserver_dev
+          POSTGRES_PASSWORD: '123456789'
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout hailstorm
+        uses: actions/checkout@v4
+        with:
+          path: hailstorm
+
+      - name: Checkout teiserver
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.teiserver_repo || 'beyond-all-reason/teiserver' }}
+          ref: ${{ inputs.teiserver_ref || 'main' }}
+          path: teiserver
+
+      - name: Read Erlang/Elixir versions from teiserver mise.toml
+        id: tei_versions
+        working-directory: teiserver
+        run: |
+          echo "elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup BEAM for teiserver
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.tei_versions.outputs.erlang }}
+          elixir-version: ${{ steps.tei_versions.outputs.elixir }}
+
+      - name: Cache teiserver deps and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            teiserver/deps
+            teiserver/_build
+          key: ${{ runner.os }}-teiserver-dev-${{ hashFiles('teiserver/mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-teiserver-dev-
+
+      - name: Prepare teiserver certs and database
+        working-directory: teiserver
+        env:
+          MIX_ENV: dev
+          TEI_HAILSTORM_ENABLED: 'true'
+        run: |
+          mkdir -p priv/certs
+          openssl req -x509 \
+            -out priv/certs/localhost.crt \
+            -keyout priv/certs/localhost.key \
+            -newkey rsa:2048 -nodes -sha256 \
+            -subj '/CN=localhost'
+          mix deps.get
+          mix ecto.create
+          mix ecto.migrate
+
+      - name: Start teiserver in background
+        working-directory: teiserver
+        env:
+          MIX_ENV: dev
+          TEI_HAILSTORM_ENABLED: 'true'
+        run: |
+          nohup mix phx.server > /tmp/teiserver.log 2>&1 &
+          echo $! > /tmp/teiserver.pid
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
+              echo "Teiserver ready after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Teiserver failed to start:"
+          tail -n 100 /tmp/teiserver.log
+          exit 1
+
+      - name: Read Erlang/Elixir versions from hailstorm mise.toml
+        id: hs_versions
+        working-directory: hailstorm
+        run: |
+          echo "elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup BEAM for hailstorm
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.hs_versions.outputs.erlang }}
+          elixir-version: ${{ steps.hs_versions.outputs.elixir }}
+
+      - name: Cache hailstorm deps and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            hailstorm/deps
+            hailstorm/_build
+          key: ${{ runner.os }}-hailstorm-dev-${{ hashFiles('hailstorm/mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-hailstorm-dev-
+
+      - name: Run live Hailstorm benchmark
+        working-directory: hailstorm
+        env:
+          MIX_ENV: dev
+          TACHYON_HOST: localhost
+          TACHYON_PORT: '4000'
+          TACHYON_USE_TLS: 'false'
+          BENCH_SOAK_MS: ${{ inputs.bench_soak_ms || '20000' }}
+        run: |
+          mix deps.get
+          mix compile
+          mix run scripts/run_benchmark.exs
+
+      - name: Stop teiserver and dump logs on failure
+        if: always()
+        run: |
+          if [ -f /tmp/teiserver.pid ]; then
+            kill "$(cat /tmp/teiserver.pid)" || true
+          fi
+          if [ "${{ job.status }}" != "success" ]; then
+            echo "=== Teiserver log tail ==="
+            tail -n 120 /tmp/teiserver.log || true
+          fi
