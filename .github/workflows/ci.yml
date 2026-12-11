@@ -75,4 +75,4 @@ jobs:
           test/hailstorm/
 
       - name: Run tests
-        run: mix test
+        run: mix test test/hailstorm/

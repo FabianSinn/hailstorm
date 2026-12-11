@@ -5,14 +5,14 @@ defmodule Hailstorm.ScenarioTest do
 
   describe "rampup" do
     import Hailstorm.Scenario.StartTask, only: [rampup: 3]
-    def check_total_actions([], total, _any, _any) when total <= 0, do: :ok
+    def check_total_actions([], total, _duration, _step) when total <= 0, do: :ok
 
-    def check_total_actions(actions, total, _any, _any) do
+    def check_total_actions(actions, total, _duration, _step) do
       t =
         for action <- actions do
           case action do
             {:spawn, i} -> i
-            {:sleep, _any} -> 0
+            {:sleep, _ms} -> 0
           end
         end
         |> Enum.sum()
@@ -22,11 +22,11 @@ defmodule Hailstorm.ScenarioTest do
         else: {:error, "Expected #{total} actions but got #{t}"}
     end
 
-    def check_total_sleep(actions, _any, duration, _any) do
+    def check_total_sleep(actions, _total, duration, _step) do
       t =
         for action <- actions do
           case action do
-            {:spawn, _any} -> 0
+            {:spawn, _count} -> 0
             {:sleep, i} -> i
           end
         end
@@ -40,18 +40,18 @@ defmodule Hailstorm.ScenarioTest do
     @doc """
     make sure there is no sleep at either end
     """
-    def check_no_wasted_sleep(actions, _any, _any, _any) do
+    def check_no_wasted_sleep(actions, _total, _duration, _step) do
       case {actions, Enum.reverse(actions)} do
-        {[{:sleep, _any} | _any], _any} -> {:error, "Cannot start by sleeping"}
-        {_any, [{:sleep, _any} | _any]} -> {:error, "Cannot end with sleep"}
-        _any -> :ok
+        {[{:sleep, _ms} | _rest], _rev} -> {:error, "Cannot start by sleeping"}
+        {_orig, [{:sleep, _ms} | _rest]} -> {:error, "Cannot end with sleep"}
+        _other -> :ok
       end
     end
 
-    def check_valid_sleeps(actions, _any, _any, step) do
+    def check_valid_sleeps(actions, _total, _duration, step) do
       problem =
         Enum.find(actions, fn
-          {:spawn, _any} ->
+          {:spawn, _count} ->
             false
 
           {:sleep, t} ->
