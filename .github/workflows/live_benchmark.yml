@@ -129,7 +129,11 @@ jobs:
         working-directory: teiserver
         env:
           MIX_ENV: test
+          PGPASSWORD: '123456789'
         run: |
+          psql -h localhost -U teiserver_dev -d teiserver_dev -c "CREATE USER teiserver_test WITH SUPERUSER PASSWORD '123456789';" || true
+          mix ecto.create
+          mix ecto.migrate
           mix test test/teiserver/tachyon_lobby/list_test.exs test/teiserver/player/session_lobby_test.exs test/teiserver_web/tachyon/lobby_test.exs
 
       - name: Start teiserver in background
