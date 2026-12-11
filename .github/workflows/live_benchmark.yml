@@ -14,10 +14,34 @@ on:
         description: 'Teiserver branch or commit SHA'
         required: false
         default: 'main'
-      bench_soak_ms:
-        description: 'Benchmark soak duration in milliseconds'
+      bench_scenario:
+        description: 'Scenario (lobby_browser_scale or generic_lobby)'
         required: false
-        default: '20000'
+        default: 'lobby_browser_scale'
+      bench_lobbies:
+        description: 'Number of churning lobbies'
+        required: false
+        default: '50'
+      bench_browsers:
+        description: 'Number of lobby-list browser subscribers'
+        required: false
+        default: '500'
+      bench_churn_interval_ms:
+        description: 'Lobby update interval per lobby (ms)'
+        required: false
+        default: '500'
+      bench_resubscribe_ms:
+        description: 'Browser resubscribe interval (ms, 0 to disable)'
+        required: false
+        default: '15000'
+      bench_ramp_ms:
+        description: 'Browser ramp duration (ms)'
+        required: false
+        default: '10000'
+      bench_soak_ms:
+        description: 'Steady-state soak duration (ms)'
+        required: false
+        default: '30000'
 
 permissions:
   contents: read
@@ -99,16 +123,20 @@ jobs:
           '
 
       - name: Start teiserver in background
+        id: start_tei
         working-directory: teiserver
         env:
           MIX_ENV: dev
           TEI_HAILSTORM_ENABLED: 'true'
         run: |
+          ulimit -n 65536 || true
           nohup mix phx.server > /tmp/teiserver.log 2>&1 &
           echo $! > /tmp/teiserver.pid
           for i in $(seq 1 90); do
             if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
-              echo "Teiserver ready after ${i}s"
+              BEAM_PID=$(pgrep -n beam.smp)
+              echo "Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
+              echo "beam_pid=${BEAM_PID}" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             sleep 1
@@ -147,8 +175,16 @@ jobs:
           TACHYON_HOST: localhost
           TACHYON_PORT: '4000'
           TACHYON_USE_TLS: 'false'
-          BENCH_SOAK_MS: ${{ inputs.bench_soak_ms || '20000' }}
+          TEISERVER_BEAM_PID: ${{ steps.start_tei.outputs.beam_pid }}
+          BENCH_SCENARIO: ${{ inputs.bench_scenario || 'lobby_browser_scale' }}
+          BENCH_LOBBIES: ${{ inputs.bench_lobbies || '50' }}
+          BENCH_BROWSERS: ${{ inputs.bench_browsers || '500' }}
+          BENCH_CHURN_INTERVAL_MS: ${{ inputs.bench_churn_interval_ms || '500' }}
+          BENCH_RESUBSCRIBE_MS: ${{ inputs.bench_resubscribe_ms || '15000' }}
+          BENCH_RAMP_MS: ${{ inputs.bench_ramp_ms || '10000' }}
+          BENCH_SOAK_MS: ${{ inputs.bench_soak_ms || '30000' }}
         run: |
+          ulimit -n 65536 || true
           mix deps.get
           mix compile
           mix run scripts/run_benchmark.exs

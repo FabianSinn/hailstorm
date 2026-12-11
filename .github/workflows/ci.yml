@@ -71,6 +71,9 @@ jobs:
           lib/hailstorm/scenario/start_task.ex
           lib/hailstorm/workers/lobby_create_worker.ex
           lib/hailstorm/workers/lobby_join_worker.ex
+          lib/hailstorm/workers/lobby_churn_worker.ex
+          lib/hailstorm/workers/lobby_browser_worker.ex
+          lib/hailstorm/scenarios/lobby_browser_scale_scenario.ex
           scripts/run_benchmark.exs
           test/hailstorm/
 
