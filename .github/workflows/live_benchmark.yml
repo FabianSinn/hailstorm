@@ -83,21 +83,19 @@ jobs:
           ref: ${{ inputs.teiserver_ref || 'perf/shared-lobby-list-broadcaster' }}
           path: teiserver
 
-      - name: Read Erlang/Elixir versions from teiserver mise.toml
-        id: tei_versions
-        working-directory: teiserver
+      - name: Read Erlang/Elixir versions from mise.toml
+        id: versions
         run: |
-          echo "elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
-          echo "erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "tei_elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' teiserver/mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "tei_erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' teiserver/mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "hs_elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' hailstorm/mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "hs_erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' hailstorm/mise.toml)" >> "$GITHUB_OUTPUT"
 
-      - name: Setup BEAM for teiserver
+      - name: Setup BEAM for teiserver (candidate)
         uses: erlef/setup-beam@v1
         with:
-          otp-version: ${{ steps.tei_versions.outputs.erlang }}
-          elixir-version: ${{ steps.tei_versions.outputs.elixir }}
-
-      - name: Save Teiserver PATH
-        run: echo "TEI_PATH=$PATH" >> "$GITHUB_ENV"
+          otp-version: ${{ steps.versions.outputs.tei_erlang }}
+          elixir-version: ${{ steps.versions.outputs.tei_elixir }}
 
       - name: Cache teiserver deps and build
         uses: actions/cache@v4
@@ -155,18 +153,34 @@ jobs:
           mix test --seed 12345 test/teiserver/tachyon_lobby/list_test.exs test/teiserver/tachyon_lobby/list_broadcaster_test.exs test/teiserver_web/tachyon/lobby_test.exs
           mix test --seed 98765 test/teiserver/tachyon_lobby/list_test.exs test/teiserver/tachyon_lobby/list_broadcaster_test.exs test/teiserver_web/tachyon/lobby_test.exs
 
-      - name: Read Erlang/Elixir versions from hailstorm mise.toml
-        id: hs_versions
-        working-directory: hailstorm
+      - name: Start candidate teiserver
+        id: start_cand
+        working-directory: teiserver
+        env:
+          MIX_ENV: dev
+          TEI_HAILSTORM_ENABLED: 'true'
         run: |
-          echo "elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
-          echo "erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+          ulimit -n 65536 || true
+          nohup mix phx.server > /tmp/teiserver_cand.log 2>&1 &
+          echo $! > /tmp/teiserver.pid
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
+              BEAM_PID=$(pgrep -n beam.smp)
+              echo "Candidate Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
+              echo "beam_pid=${BEAM_PID}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Candidate Teiserver failed to start:"
+          tail -n 100 /tmp/teiserver_cand.log
+          exit 1
 
-      - name: Setup BEAM for hailstorm
+      - name: Setup BEAM for hailstorm (candidate run)
         uses: erlef/setup-beam@v1
         with:
-          otp-version: ${{ steps.hs_versions.outputs.erlang }}
-          elixir-version: ${{ steps.hs_versions.outputs.elixir }}
+          otp-version: ${{ steps.versions.outputs.hs_erlang }}
+          elixir-version: ${{ steps.versions.outputs.hs_elixir }}
 
       - name: Cache hailstorm deps and build
         uses: actions/cache@v4
@@ -178,21 +192,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-hailstorm-dev-
 
-      - name: Compile hailstorm
+      - name: Run live benchmark — Candidate branch
         working-directory: hailstorm
         env:
           MIX_ENV: dev
-        run: |
-          mix deps.get
-          mix compile
-
-      - name: Run live benchmark — Candidate branch
-        env:
-          MIX_ENV: dev
-          TEI_HAILSTORM_ENABLED: 'true'
           TACHYON_HOST: localhost
           TACHYON_PORT: '4000'
           TACHYON_USE_TLS: 'false'
+          TEISERVER_BEAM_PID: ${{ steps.start_cand.outputs.beam_pid }}
           BENCH_SCENARIO: ${{ inputs.bench_scenario || 'lobby_browser_scale' }}
           BENCH_LOBBIES: ${{ inputs.bench_lobbies || '50' }}
           BENCH_BROWSERS: ${{ inputs.bench_browsers || '500' }}
@@ -204,39 +211,75 @@ jobs:
           ulimit -n 65536 || true
           echo "=== BENCHMARK A: CANDIDATE (${{ inputs.teiserver_repo || 'FabianSinn/teiserver' }}@${{ inputs.teiserver_ref || 'perf/shared-lobby-list-broadcaster' }}) ==="
           echo "## Candidate (${{ inputs.teiserver_repo || 'FabianSinn/teiserver' }}@${{ inputs.teiserver_ref || 'perf/shared-lobby-list-broadcaster' }})" >> "$GITHUB_STEP_SUMMARY"
-
-          (cd teiserver && PATH="$TEI_PATH" nohup mix phx.server > /tmp/teiserver.log 2>&1 & echo $! > /tmp/teiserver.pid)
-          BEAM_PID=""
-          for i in $(seq 1 90); do
-            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
-              BEAM_PID=$(pgrep -n beam.smp)
-              echo "Candidate Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
-              break
-            fi
-            sleep 1
-          done
-          if [ -z "$BEAM_PID" ]; then
-            echo "Candidate Teiserver failed to start:"
-            tail -n 100 /tmp/teiserver.log
-            exit 1
-          fi
-
-          (cd hailstorm && TEISERVER_BEAM_PID="$BEAM_PID" mix run scripts/run_benchmark.exs)
-          kill "$BEAM_PID" || true
+          mix deps.get
+          mix compile
+          mix run scripts/run_benchmark.exs
+          kill "${{ steps.start_cand.outputs.beam_pid }}" || true
           kill "$(cat /tmp/teiserver.pid)" 2>/dev/null || true
           for _ in $(seq 1 15); do
-            kill -0 "$BEAM_PID" 2>/dev/null || break
+            kill -0 "${{ steps.start_cand.outputs.beam_pid }}" 2>/dev/null || break
             sleep 1
           done
 
-      - name: Run live benchmark — Baseline (upstream main, same VM)
+      - name: Setup BEAM for teiserver (baseline)
         if: ${{ (inputs.compare_main || 'true') == 'true' }}
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.versions.outputs.tei_erlang }}
+          elixir-version: ${{ steps.versions.outputs.tei_elixir }}
+
+      - name: Start baseline teiserver (upstream main)
+        if: ${{ (inputs.compare_main || 'true') == 'true' }}
+        id: start_base
+        working-directory: teiserver
         env:
           MIX_ENV: dev
           TEI_HAILSTORM_ENABLED: 'true'
+        run: |
+          ulimit -n 65536 || true
+          git remote add upstream https://github.com/beyond-all-reason/teiserver.git 2>/dev/null || true
+          git fetch upstream main --depth=1
+          git checkout -f upstream/main
+          git clean -fd lib/ test/
+          mix compile
+          mix ecto.drop
+          mix ecto.create
+          mix ecto.migrate
+          mix run -e '
+            {:ok, _} = Teiserver.Asset.create_game(%{name: "byar:test", in_matchmaking: true})
+            {:ok, _} = Teiserver.Asset.create_engine(%{name: "recoil:test", in_matchmaking: true})
+          '
+          nohup mix phx.server > /tmp/teiserver_base.log 2>&1 &
+          echo $! > /tmp/teiserver.pid
+          for i in $(seq 1 90); do
+            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
+              BEAM_PID=$(pgrep -n beam.smp)
+              echo "Baseline Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
+              echo "beam_pid=${BEAM_PID}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Baseline Teiserver failed to start:"
+          tail -n 100 /tmp/teiserver_base.log
+          exit 1
+
+      - name: Setup BEAM for hailstorm (baseline run)
+        if: ${{ (inputs.compare_main || 'true') == 'true' }}
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.versions.outputs.hs_erlang }}
+          elixir-version: ${{ steps.versions.outputs.hs_elixir }}
+
+      - name: Run live benchmark — Baseline (upstream main, same VM)
+        if: ${{ (inputs.compare_main || 'true') == 'true' }}
+        working-directory: hailstorm
+        env:
+          MIX_ENV: dev
           TACHYON_HOST: localhost
           TACHYON_PORT: '4000'
           TACHYON_USE_TLS: 'false'
+          TEISERVER_BEAM_PID: ${{ steps.start_base.outputs.beam_pid }}
           BENCH_SCENARIO: ${{ inputs.bench_scenario || 'lobby_browser_scale' }}
           BENCH_LOBBIES: ${{ inputs.bench_lobbies || '50' }}
           BENCH_BROWSERS: ${{ inputs.bench_browsers || '500' }}
@@ -248,47 +291,14 @@ jobs:
           ulimit -n 65536 || true
           echo "=== BENCHMARK B: BASELINE (beyond-all-reason/teiserver@main) ==="
           echo "## Baseline (beyond-all-reason/teiserver@main, same VM)" >> "$GITHUB_STEP_SUMMARY"
-
-          cd teiserver
-          git remote add upstream https://github.com/beyond-all-reason/teiserver.git 2>/dev/null || true
-          git fetch upstream main --depth=1
-          git checkout -f upstream/main
-          git clean -fd lib/ test/
-          PATH="$TEI_PATH" mix compile
-          PATH="$TEI_PATH" mix ecto.drop
-          PATH="$TEI_PATH" mix ecto.create
-          PATH="$TEI_PATH" mix ecto.migrate
-          PATH="$TEI_PATH" mix run -e '
-            {:ok, _} = Teiserver.Asset.create_game(%{name: "byar:test", in_matchmaking: true})
-            {:ok, _} = Teiserver.Asset.create_engine(%{name: "recoil:test", in_matchmaking: true})
-          '
-
-          PATH="$TEI_PATH" nohup mix phx.server > /tmp/teiserver_base.log 2>&1 &
-          echo $! > /tmp/teiserver.pid
-          BEAM_PID=""
-          for i in $(seq 1 90); do
-            if curl -sf http://localhost:4000/hailstorm/check > /dev/null; then
-              BEAM_PID=$(pgrep -n beam.smp)
-              echo "Baseline Teiserver ready after ${i}s (beam.smp pid=${BEAM_PID})"
-              break
-            fi
-            sleep 1
-          done
-          if [ -z "$BEAM_PID" ]; then
-            echo "Baseline Teiserver failed to start:"
-            tail -n 100 /tmp/teiserver_base.log
-            exit 1
-          fi
-
-          cd ../hailstorm
-          TEISERVER_BEAM_PID="$BEAM_PID" mix run scripts/run_benchmark.exs
-          kill "$BEAM_PID" || true
+          mix run scripts/run_benchmark.exs
+          kill "${{ steps.start_base.outputs.beam_pid }}" || true
           kill "$(cat /tmp/teiserver.pid)" 2>/dev/null || true
 
       - name: Dump teiserver logs on failure
         if: failure()
         run: |
           echo "=== Candidate Teiserver log tail ==="
-          tail -n 100 /tmp/teiserver.log 2>/dev/null || true
+          tail -n 100 /tmp/teiserver_cand.log 2>/dev/null || true
           echo "=== Baseline Teiserver log tail ==="
           tail -n 100 /tmp/teiserver_base.log 2>/dev/null || true
