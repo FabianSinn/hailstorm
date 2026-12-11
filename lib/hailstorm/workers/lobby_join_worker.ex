@@ -1,6 +1,6 @@
 defmodule Hailstorm.Workers.LobbyJoinWorker do
   @moduledoc """
-  Connects to the server and then sits there idle.
+  Connects to the server, joins a lobby, and toggles between queue and spectating.
   """
   alias Hailstorm.Tachyon.LobbyMemberCommands
 
@@ -10,20 +10,22 @@ defmodule Hailstorm.Workers.LobbyJoinWorker do
 
   def handle_frame({:text, msg}, %{user_id: user_id} = state) do
     parsed = Jason.decode!(msg)
+    state = track_frame(state, parsed)
 
     case parsed do
       %{"commandId" => "lobby/join", "type" => "response", "status" => "success", "data" => data} ->
-        cond do
-          get_in(data, ["spectators", to_string(user_id)]) != nil ->
-            # TODO: if data["id"] != state.lobby_id, raise an error in some way
-            msg = Worker.request("lobby/joinQueue") |> Jason.encode!()
+        if get_in(data, ["spectators", to_string(user_id)]) != nil do
+          # TODO: if data["id"] != state.lobby_id, raise an error in some way
+          {msg, state} = send_request(state, "lobby/joinQueue")
 
-            state =
-              %{state | lobby_state: :spectating, status_label: "Spectating"}
-              |> Worker.log("Joined lobby #{state.lobby_id}")
-              |> Worker.cast_scenario(%{event: :lobby_joined, lobby_id: state.lobby_id})
+          state =
+            %{state | lobby_state: :spectating, status_label: "Spectating"}
+            |> Worker.log("Joined lobby #{state.lobby_id}")
+            |> Worker.cast_scenario(%{event: :lobby_joined, lobby_id: state.lobby_id})
 
-            {:reply, {:text, msg}, state}
+          {:reply, {:text, msg}, state}
+        else
+          {:ok, state}
         end
 
       %{"commandId" => "lobby/updated", "type" => "event", "data" => data} ->
@@ -74,34 +76,32 @@ defmodule Hailstorm.Workers.LobbyJoinWorker do
 
   def handle_info(:join_lobby, %{lobby_id: lobby_id} = state) do
     data = LobbyMemberCommands.join_lobby(lobby_id)
-    msg = Worker.request("lobby/join", data) |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/join", data)
     {:reply, {:text, msg}, state}
   end
 
   def handle_info(:subscribe_list, state) do
-    msg = Worker.request("lobby/subscribeList") |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/subscribeList")
     {:reply, {:text, msg}, state}
   end
 
   def handle_info(:spectate, state) do
-    msg = Worker.request("lobby/spectate") |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/spectate")
     {:reply, {:text, msg}, state}
   end
 
   def handle_info(:join_queue, state) do
-    msg = Worker.request("lobby/joinQueue") |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/joinQueue")
     {:reply, {:text, msg}, state}
   end
 
   def handle_info(:leave_lobby, state) do
-    msg = Worker.request("lobby/leave") |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/leave")
     send_after_jitter(:join_lobby)
     {:reply, {:text, msg}, state}
   end
 
   def handle_connected(state) do
-    send(self(), :join_lobby)
-
     {:ok, state}
   end
 

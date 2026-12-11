@@ -1,6 +1,6 @@
 defmodule Hailstorm.Workers.LobbyCreateWorker do
   @moduledoc """
-  Connects to the server and then sits there idle.
+  Connects to the server, creates a lobby, and stays connected.
   """
   alias Hailstorm.Tachyon.LobbyHostCommands
 
@@ -10,6 +10,7 @@ defmodule Hailstorm.Workers.LobbyCreateWorker do
 
   def handle_frame({:text, msg}, state) do
     parsed = Jason.decode!(msg)
+    state = track_frame(state, parsed)
 
     case parsed do
       %{"commandId" => ev_id, "type" => "event"}
@@ -26,7 +27,6 @@ defmodule Hailstorm.Workers.LobbyCreateWorker do
 
           lobby_id ->
             state = Map.put(state, :lobby_id, lobby_id)
-            # send(self(), {:lobby_created, lobby_id})
             {:ok, state}
         end
 
@@ -51,19 +51,17 @@ defmodule Hailstorm.Workers.LobbyCreateWorker do
   end
 
   def handle_info(:subscribe_list, state) do
-    msg = Worker.request("lobby/subscribeList") |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/subscribeList")
     {:reply, {:text, msg}, state}
   end
 
   def handle_info(:create_lobby, state) do
     data = LobbyHostCommands.create_lobby(state.user_id)
-    msg = Worker.request("lobby/create", data) |> Jason.encode!()
+    {msg, state} = send_request(state, "lobby/create", data)
     {:reply, {:text, msg}, state}
   end
 
   def handle_connected(state) do
-    send(self(), :create_lobby)
-
     {:ok, state}
   end
 

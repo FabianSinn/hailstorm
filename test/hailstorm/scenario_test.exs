@@ -1,8 +1,10 @@
 defmodule Hailstorm.ScenarioTest do
+  alias Hailstorm.Scenario.StartTask
+
   use ExUnit.Case
 
   describe "rampup" do
-    import Hailstorm.Scenario.Supervisor, only: [rampup: 3]
+    import Hailstorm.Scenario.StartTask, only: [rampup: 3]
     def check_total_actions([], total, _any, _any) when total <= 0, do: :ok
 
     def check_total_actions(actions, total, _any, _any) do
@@ -173,6 +175,33 @@ defmodule Hailstorm.ScenarioTest do
             )
         end
       end
+    end
+  end
+
+  describe "execute_ramp/4" do
+    test "spawns workers across ramp steps with per-worker opts" do
+      parent = self()
+
+      :ok =
+        StartTask.execute_ramp(
+          "ramp-test",
+          :fake_worker,
+          3,
+          duration_ms: 200,
+          step_ms: 100,
+          worker_opts: fn idx -> [index: idx] end,
+          spawn_fn: fn scenario, mod, opts ->
+            send(parent, {:spawned, scenario, mod, opts})
+            {:ok, self()}
+          end,
+          sleep_fn: fn ms -> send(parent, {:slept, ms}) end
+        )
+
+      assert_receive {:spawned, "ramp-test", :fake_worker, [index: 0]}
+      assert_receive {:slept, 100}
+      assert_receive {:spawned, "ramp-test", :fake_worker, [index: 1]}
+      assert_receive {:slept, 100}
+      assert_receive {:spawned, "ramp-test", :fake_worker, [index: 2]}
     end
   end
 end
