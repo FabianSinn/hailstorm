@@ -9,7 +9,7 @@ defmodule Hailstorm.Monitoring do
   @latency_buckets [5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000]
   @connect_buckets [10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000]
 
-  @impl true
+  @impl PromEx.Plugin
   def event_metrics(_opts) do
     Event.build(
       :hailstorm_even_metrics,
@@ -56,7 +56,7 @@ defmodule Hailstorm.Monitoring do
     )
   end
 
-  @impl true
+  @impl PromEx.Plugin
   def polling_metrics(opts) do
     poll_rate = Keyword.get(opts, :poll_rate, 1_000)
 

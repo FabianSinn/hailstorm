@@ -47,21 +47,22 @@ defmodule Hailstorm.Scenario.StartTask do
 
     plan = rampup(count, duration_ms, step_ms)
 
-    Enum.reduce(plan, 0, fn
-      {:spawn, n}, offset ->
-        Enum.each(offset..(offset + n - 1), fn idx ->
-          per_worker_opts =
-            if is_function(worker_opts, 1), do: worker_opts.(idx), else: worker_opts
+    _total =
+      Enum.reduce(plan, 0, fn
+        {:spawn, n}, offset ->
+          Enum.each(offset..(offset + n - 1), fn idx ->
+            per_worker_opts =
+              if is_function(worker_opts, 1), do: worker_opts.(idx), else: worker_opts
 
-          spawn_fn.(scenario_name, worker_module, per_worker_opts)
-        end)
+            spawn_fn.(scenario_name, worker_module, per_worker_opts)
+          end)
 
-        offset + n
+          offset + n
 
-      {:sleep, ms}, offset ->
-        sleep_fn.(ms)
-        offset
-    end)
+        {:sleep, ms}, offset ->
+          sleep_fn.(ms)
+          offset
+      end)
 
     :ok
   end
