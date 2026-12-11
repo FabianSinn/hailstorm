@@ -75,8 +75,8 @@ jobs:
       - name: Checkout teiserver
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.teiserver_repo || 'beyond-all-reason/teiserver' }}
-          ref: ${{ inputs.teiserver_ref || 'main' }}
+          repository: ${{ inputs.teiserver_repo || 'FabianSinn/teiserver' }}
+          ref: ${{ inputs.teiserver_ref || 'perf/shared-lobby-list-broadcaster' }}
           path: teiserver
 
       - name: Read Erlang/Elixir versions from teiserver mise.toml
@@ -115,12 +115,22 @@ jobs:
             -newkey rsa:2048 -nodes -sha256 \
             -subj '/CN=localhost'
           mix deps.get
+          mix format --check-formatted
+          mix compile --warnings-as-errors
+          mix credo --strict lib/teiserver/tachyon_lobby/list_broadcaster.ex lib/teiserver/tachyon_lobby/system.ex lib/teiserver/tachyon_lobby/registry.ex lib/teiserver/tachyon_lobby.ex lib/teiserver/player/types/data.ex lib/teiserver/player/session.ex lib/teiserver/player/tachyon_handler.ex
           mix ecto.create
           mix ecto.migrate
           mix run -e '
             {:ok, _} = Teiserver.Asset.create_game(%{name: "byar:test", in_matchmaking: true})
             {:ok, _} = Teiserver.Asset.create_engine(%{name: "recoil:test", in_matchmaking: true})
           '
+
+      - name: Run teiserver lobby-list tests
+        working-directory: teiserver
+        env:
+          MIX_ENV: test
+        run: |
+          mix test test/teiserver/tachyon_lobby/list_test.exs test/teiserver/player/session_lobby_test.exs test/teiserver_web/tachyon/lobby_test.exs
 
       - name: Start teiserver in background
         id: start_tei
