@@ -93,6 +93,10 @@ jobs:
           mix deps.get
           mix ecto.create
           mix ecto.migrate
+          mix run -e '
+            {:ok, _} = Teiserver.Asset.create_game(%{name: "byar:test", in_matchmaking: true})
+            {:ok, _} = Teiserver.Asset.create_engine(%{name: "recoil:test", in_matchmaking: true})
+          '
 
       - name: Start teiserver in background
         working-directory: teiserver
