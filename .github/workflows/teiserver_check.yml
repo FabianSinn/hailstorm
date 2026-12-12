@@ -1,0 +1,91 @@
+name: Teiserver Branch Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      teiserver_repo:
+        description: 'Teiserver repo (owner/name)'
+        required: false
+        default: 'FabianSinn/teiserver'
+      teiserver_ref:
+        description: 'Teiserver branch or SHA'
+        required: true
+      credo_files:
+        description: 'Space-separated files for mix credo --strict'
+        required: false
+        default: ''
+      test_paths:
+        description: 'Space-separated test paths for mix test'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      db:
+        image: postgres:15
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_DB: teiserver_dev
+          POSTGRES_USER: teiserver_dev
+          POSTGRES_PASSWORD: '123456789'
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout teiserver
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.teiserver_repo || 'FabianSinn/teiserver' }}
+          ref: ${{ inputs.teiserver_ref }}
+          path: teiserver
+
+      - name: Read Erlang/Elixir versions
+        id: versions
+        working-directory: teiserver
+        run: |
+          echo "elixir=$(sed -n 's|elixir = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+          echo "erlang=$(sed -n 's|erlang = "\(.*\)"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup BEAM
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.versions.outputs.erlang }}
+          elixir-version: ${{ steps.versions.outputs.elixir }}
+
+      - name: Cache teiserver deps and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            teiserver/deps
+            teiserver/_build
+          key: ${{ runner.os }}-teiserver-check-${{ hashFiles('teiserver/mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-teiserver-check-
+            ${{ runner.os }}-teiserver-dev-
+
+      - name: Format, compile, credo, and test
+        working-directory: teiserver
+        env:
+          MIX_ENV: test
+          PGPASSWORD: '123456789'
+        run: |
+          mix deps.get
+          mix format --check-formatted
+          mix compile --warnings-as-errors
+          if [ -n "${{ inputs.credo_files }}" ]; then
+            mix credo --strict ${{ inputs.credo_files }}
+          fi
+          psql -h localhost -U teiserver_dev -d teiserver_dev -c "CREATE USER teiserver_test WITH SUPERUSER PASSWORD '123456789';" || true
+          mix ecto.create
+          mix ecto.migrate
+          mix test ${{ inputs.test_paths }}
