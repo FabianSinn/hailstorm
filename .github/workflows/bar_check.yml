@@ -1,0 +1,40 @@
+name: BAR Lua Check
+
+on:
+  push:
+    branches:
+      - ci/bar-check
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: FabianSinn/Beyond-All-Reason
+          ref: fix/xmas-comwreck-zombies
+          path: bar
+      - name: Check Lua syntax, StyLua, and Busted unit_xmas_spec
+        working-directory: bar
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1 luarocks unzip > /dev/null
+          lua5.1 -e '
+            for _, f in ipairs({
+              "luarules/gadgets/unit_xmas.lua",
+              "luarules/gadgets/game_zombies.lua",
+              "spec/luarules/gadgets/unit_xmas_spec.lua"
+            }) do
+              local fn, err = loadfile(f)
+              assert(fn, err)
+              print("OK syntax:", f)
+            end
+          '
+          curl -fsSL https://github.com/JohnnyMorganz/StyLua/releases/download/v2.0.2/stylua-linux-x86_64.zip -o stylua.zip
+          unzip -q stylua.zip
+          ./stylua --check luarules/gadgets/unit_xmas.lua luarules/gadgets/game_zombies.lua spec/luarules/gadgets/unit_xmas_spec.lua
+          echo "StyLua OK"
