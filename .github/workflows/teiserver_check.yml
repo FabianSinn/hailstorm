@@ -73,4 +73,4 @@ jobs:
           psql -h localhost -U teiserver_dev -d teiserver_dev -c "CREATE USER teiserver_test WITH SUPERUSER PASSWORD '123456789';" || true
           mix ecto.create
           mix ecto.migrate
-          mix test test/teiserver_web/live/moderation/user/
+          mix test test/teiserver_web/live/moderation/user/smurf_search_test.exs test/teiserver_web/live/moderation/user/list_test.exs test/teiserver_web/live/moderation/user/smurf_link_test.exs
